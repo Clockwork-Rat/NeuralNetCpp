@@ -1,0 +1,221 @@
+typedef std::vector<double> Vec;
+
+struct Matrix {
+    int rows, cols;
+    std::vector<double> data; // row-major: data[r * cols + c]
+
+    Matrix(int r, int c) : rows(r), cols(c), data(r * c) {}
+
+    double& operator()(int r, int c) {
+        return data[r * cols + c];
+    }
+
+    const double& operator()(int r, int c) const {
+        return data[r * cols + c];
+    }
+};
+
+// Random double in [minVal, maxVal]
+double rand_uniform(double minVal, double maxVal);
+
+// Activation functions
+double sigmoid(double x) {
+    return 1.0 / (1.0 + exp(-x));
+}
+
+double d_sigmoid(double y) {
+    // y is already sigmoid(x)
+    return y * (1.0 - y);
+}
+
+// Could also use ReLU:
+// double relu(double x) { return x > 0 ? x : 0; }
+// double d_relu(double x) { return x > 0 ? 1.0 : 0.0; }
+
+class NeuralNet {
+public:
+    int input_size;
+    int hidden_size;
+    int output_size;
+
+    Matrix W1; // [hidden_size x input_size]
+    Vec b1;    // [hidden_size]
+    Matrix W2; // [output_size x hidden_size]
+    Vec b2;    // [output_size]
+
+    // Buffers for forward pass
+    Vec z1; // pre-activation hidden
+    Vec a1; // activation hidden
+    Vec z2; // pre-activation output
+    Vec y_hat; // output activation (for now: sigmoid per output)
+
+    // Gradients
+    Matrix dW1;
+    Vec db1;
+    Matrix dW2;
+    Vec db2;
+
+    NeuralNet(int input_size_, int hidden_size_, int output_size_)
+        : input_size(input_size_),
+          hidden_size(hidden_size_),
+          output_size(output_size_),
+          W1(hidden_size_, input_size_),
+          b1(hidden_size_),
+          W2(output_size_, hidden_size_),
+          b2(output_size_),
+          z1(hidden_size_),
+          a1(hidden_size_),
+          z2(output_size_),
+          y_hat(output_size_),
+          dW1(hidden_size_, input_size_),
+          db1(hidden_size_),
+          dW2(output_size_, hidden_size_),
+          db2(output_size_) 
+    {
+        init_params();
+    }
+
+    void init_params() {
+        // Simple random init
+        for (int i = 0; i < hidden_size; ++i) {
+            b1[i] = 0.0;
+            for (int j = 0; j < input_size; ++j) {
+                W1(i, j) = rand_uniform(-0.1, 0.1);
+            }
+        }
+
+        for (int i = 0; i < output_size; ++i) {
+            b2[i] = 0.0;
+            for (int j = 0; j < hidden_size; ++j) {
+                W2(i, j) = rand_uniform(-0.1, 0.1);
+            }
+        }
+    }
+
+    // x: input vector [input_size]
+    // returns reference to y_hat
+    const Vec& forward(const Vec& x) {
+        // z1 = W1 * x + b1
+        for (int i = 0; i < hidden_size; ++i) {
+            double sum = 0.0;
+            for (int j = 0; j < input_size; ++j) {
+                sum += W1(i, j) * x[j];
+            }
+            z1[i] = sum + b1[i];
+            a1[i] = sigmoid(z1[i]);   // or relu(z1[i])
+        }
+
+        // z2 = W2 * a1 + b2
+        for (int i = 0; i < output_size; ++i) {
+            double sum = 0.0;
+            for (int j = 0; j < hidden_size; ++j) {
+                sum += W2(i, j) * a1[j];
+            }
+            z2[i] = sum + b2[i];
+            y_hat[i] = sigmoid(z2[i]); // for binary/multi-label; for softmax, use another function
+        }
+
+        return y_hat;
+    }
+
+    // Single-sample loss: mean squared error (MSE) for simplicity
+    double compute_loss(const Vec& y_true) {
+        double loss = 0.0;
+        for (int i = 0; i < output_size; ++i) {
+            double diff = y_hat[i] - y_true[i];
+            loss += diff * diff;
+        }
+        loss /= output_size;
+        return loss;
+    }
+
+    // Backprop for single sample
+    void backward(const Vec& x, const Vec& y_true) {
+        // 1) Output layer error: dL/dz2
+        std::vector<double> delta2(output_size);
+        for (int i = 0; i < output_size; ++i) {
+            double dL_dy = 2.0 * (y_hat[i] - y_true[i]) / output_size; // d(MSE)/dy
+            double dy_dz = d_sigmoid(y_hat[i]);                        // y_hat = sigmoid(z2)
+            delta2[i] = dL_dy * dy_dz;                                 // chain rule
+        }
+
+        // 2) Gradients for W2, b2
+        for (int i = 0; i < output_size; ++i) {
+            db2[i] = delta2[i]; // dL/db2 = delta2
+            for (int j = 0; j < hidden_size; ++j) {
+                dW2(i, j) = delta2[i] * a1[j]; // dL/dW2 = delta2 * a1^T
+            }
+        }
+
+        // 3) Hidden layer error: delta1
+        std::vector<double> delta1(hidden_size, 0.0);
+        for (int j = 0; j < hidden_size; ++j) {
+            double sum = 0.0;
+            for (int i = 0; i < output_size; ++i) {
+                sum += W2(i, j) * delta2[i]; // backprop through W2
+            }
+            double da_dz = d_sigmoid(a1[j]); // if a1 = sigmoid(z1)
+            delta1[j] = sum * da_dz;
+        }
+
+        // 4) Gradients for W1, b1
+        for (int j = 0; j < hidden_size; ++j) {
+            db1[j] = delta1[j];
+            for (int k = 0; k < input_size; ++k) {
+                dW1(j, k) = delta1[j] * x[k]; // dL/dW1 = delta1 * x^T
+            }
+        }
+    }
+
+    // Apply SGD update
+    void update_params(double learning_rate) {
+        for (int i = 0; i < hidden_size; ++i) {
+            b1[i] -= learning_rate * db1[i];
+            for (int j = 0; j < input_size; ++j) {
+                W1(i, j) -= learning_rate * dW1(i, j);
+            }
+        }
+
+        for (int i = 0; i < output_size; ++i) {
+            b2[i] -= learning_rate * db2[i];
+            for (int j = 0; j < hidden_size; ++j) {
+                W2(i, j) -= learning_rate * dW2(i, j);
+            }
+        }
+    }
+
+    // Very simple training loop (stochastic gradient descent)
+    void train(const std::vector<Vec>& X,
+               const std::vector<Vec>& Y,
+               int epochs,
+               double learning_rate)
+    {
+        int N = X.size();
+
+        for (int epoch = 0; epoch < epochs; ++epoch) {
+            double total_loss = 0.0;
+
+            for (int n = 0; n < N; ++n) {
+                const Vec& x = X[n];
+                const Vec& y_true = Y[n];
+
+                // Forward
+                const Vec& y_pred = forward(x);
+
+                // Loss
+                double loss = compute_loss(y_true);
+                total_loss += loss;
+
+                // Backprop
+                backward(x, y_true);
+
+                // Update
+                update_params(learning_rate);
+            }
+
+            double avg_loss = total_loss / N;
+            // Optionally print/track avg_loss
+            // std::cout << "Epoch " << epoch << ": loss = " << avg_loss << std::endl;
+        }
+    }
+};
